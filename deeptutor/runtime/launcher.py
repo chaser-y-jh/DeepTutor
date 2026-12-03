@@ -62,7 +62,8 @@ def _ready_timeout(env_name: str, default: int) -> int:
 BACKEND_READY_TIMEOUT = _ready_timeout(BACKEND_READY_TIMEOUT_ENV, 60)
 FRONTEND_READY_TIMEOUT = _ready_timeout(FRONTEND_READY_TIMEOUT_ENV, 120)
 FRONTEND_REUSE_PROBE_TIMEOUT = 2
-KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
+# Windows has no SIGKILL. Use its conventional number only to select taskkill /F.
+KILL_SIGNAL = getattr(signal, "SIGKILL", 9)
 SHUTDOWN_GRACE_SECONDS = 3.0
 SHUTDOWN_REAP_SECONDS = 1.0
 WEB_CACHE_DIR = Path("data") / "user" / "runtime" / "web"
@@ -253,26 +254,28 @@ def _signal_target(
     sig: signal.Signals | int,
     *,
     target: str,
-) -> None:
+) -> bool:
     """Deliver ``sig`` to a process tree, logging failures instead of
     swallowing them.
 
     A target that is already gone (ESRCH on POSIX, taskkill's "process not
     found" on Windows) has reached the intended end state, so it is not a
-    delivery failure. Any other failure is logged with its cause; the
-    caller's escalation ladder is unchanged.
+    delivery failure. Return False when delivery fails so the owner can
+    fall back to its process handle.
     """
     try:
         _send_tree_signal(pid, pgid, sig)
     except ProcessLookupError:
-        return
+        return True
     except Exception:
         logger.warning(
             "failed to send %s to %s",
-            getattr(sig, "name", sig),
+            "SIGKILL" if sig == KILL_SIGNAL else getattr(sig, "name", sig),
             target,
             exc_info=True,
         )
+        return False
+    return True
 
 
 def _group_alive(proc: ManagedProcess) -> bool:
@@ -349,15 +352,32 @@ def _terminate_all(
 
     def signal_trees(sig: signal.Signals | int) -> None:
         for proc in active:
-            _signal_target(
+            if os.name == "nt" and proc.process.poll() is not None:
+                continue
+            delivered = _signal_target(
                 proc.process.pid,
                 proc.pgid,
                 sig,
                 target=f"{proc.name} (pid={proc.process.pid})",
             )
+            if (
+                os.name == "nt"
+                and sig == KILL_SIGNAL
+                and not delivered
+                and proc.process.poll() is None
+            ):
+                # taskkill may time out. Popen.kill uses the original Windows process handle.
+                try:
+                    proc.process.kill()
+                except OSError:
+                    logger.warning("Could not kill %s via process handle", proc.name, exc_info=True)
         for child in descendants.values():
             try:
-                child.send_signal(sig)
+                if os.name != "nt":
+                    child.send_signal(sig)
+                elif sig == KILL_SIGNAL and child_alive(child):
+                    # psutil checks process identity; Windows send_signal cannot deliver SIGKILL.
+                    child.kill()
             except psutil.NoSuchProcess:
                 pass
             except psutil.Error:

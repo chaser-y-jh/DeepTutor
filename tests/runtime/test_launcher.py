@@ -1276,6 +1276,63 @@ class _StubbornPopen:
             raise subprocess.TimeoutExpired(cmd="backend", timeout=timeout)
         return 0
 
+    def kill(self) -> None:
+        self.exited = True
+
+
+@pytest.mark.parametrize(
+    "root_exits_on_term", [False, True], ids=["taskkill-times-out", "root-exits"]
+)
+def test_windows_shutdown_cleans_up_only_owned_handles(monkeypatch, root_exits_on_term) -> None:
+    import psutil
+
+    root = _StubbornPopen(pid=4101)
+    worker = _StubbornPopen(pid=4102)
+    captured_worker = SimpleNamespace(
+        pid=worker.pid,
+        is_running=lambda: not worker.exited,
+        status=lambda: psutil.STATUS_RUNNING,
+        children=lambda recursive: [],
+        kill=worker.kill,
+        send_signal=lambda sig: pytest.fail(f"unexpected child signal {sig}"),
+    )
+    parent = SimpleNamespace(
+        pid=root.pid,
+        is_running=lambda: not root.exited,
+        children=lambda recursive: [captured_worker],
+    )
+    lookups = []
+    commands = []
+
+    def inspect_parent(pid):
+        assert pid == root.pid
+        lookups.append(pid)
+        return parent
+
+    def taskkill(command, *, timeout, **kwargs):
+        commands.append(command)
+        if "/F" in command:
+            raise subprocess.TimeoutExpired(cmd=command, timeout=timeout)
+        root.exited = root_exits_on_term
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(launcher, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(launcher, "SHUTDOWN_GRACE_SECONDS", 0)
+    monkeypatch.setattr(launcher.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(launcher.subprocess, "run", taskkill)
+    monkeypatch.setattr(psutil, "Process", inspect_parent)
+    monkeypatch.setattr(
+        psutil, "process_iter", lambda: pytest.fail("enumerated unrelated processes")
+    )
+
+    launcher._terminate(launcher.ManagedProcess("frontend", root, None))
+
+    soft = ["taskkill", "/PID", str(root.pid), "/T"]
+    assert commands == ([soft] if root_exits_on_term else [soft, [*soft, "/F"]])
+    assert lookups == [root.pid]
+    assert root.exited
+    assert worker.exited
+
 
 def test_terminate_warns_when_both_signal_rounds_fail(
     monkeypatch, caplog: pytest.LogCaptureFixture

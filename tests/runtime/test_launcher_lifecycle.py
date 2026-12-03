@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import signal
 import subprocess
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -91,9 +92,15 @@ def fast_clock(monkeypatch: pytest.MonkeyPatch) -> _FastClock:
 def test_send_tree_signal_uses_process_group_when_known(monkeypatch) -> None:
     killpg_calls: list[tuple[int, signal.Signals]] = []
     kill_calls: list[tuple[int, signal.Signals]] = []
-    monkeypatch.setattr(launcher.os, "name", "posix")
-    monkeypatch.setattr(launcher.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
-    monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: kill_calls.append((pid, sig)))
+    monkeypatch.setattr(
+        launcher,
+        "os",
+        SimpleNamespace(
+            name="posix",
+            killpg=lambda pgid, sig: killpg_calls.append((pgid, sig)),
+            kill=lambda pid, sig: kill_calls.append((pid, sig)),
+        ),
+    )
 
     launcher._send_tree_signal(4242, 4242, signal.SIGTERM)
 
@@ -104,9 +111,15 @@ def test_send_tree_signal_uses_process_group_when_known(monkeypatch) -> None:
 def test_send_tree_signal_falls_back_to_single_pid_without_pgid(monkeypatch) -> None:
     killpg_calls: list[tuple[int, signal.Signals]] = []
     kill_calls: list[tuple[int, signal.Signals]] = []
-    monkeypatch.setattr(launcher.os, "name", "posix")
-    monkeypatch.setattr(launcher.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
-    monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: kill_calls.append((pid, sig)))
+    monkeypatch.setattr(
+        launcher,
+        "os",
+        SimpleNamespace(
+            name="posix",
+            killpg=lambda pgid, sig: killpg_calls.append((pgid, sig)),
+            kill=lambda pid, sig: kill_calls.append((pid, sig)),
+        ),
+    )
 
     launcher._send_tree_signal(4242, None, signal.SIGTERM)
 
@@ -116,8 +129,11 @@ def test_send_tree_signal_falls_back_to_single_pid_without_pgid(monkeypatch) -> 
 
 def test_send_tree_signal_ignores_missing_pid(monkeypatch) -> None:
     kill_calls: list[tuple[int, signal.Signals]] = []
-    monkeypatch.setattr(launcher.os, "name", "posix")
-    monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: kill_calls.append((pid, sig)))
+    monkeypatch.setattr(
+        launcher,
+        "os",
+        SimpleNamespace(name="posix", kill=lambda pid, sig: kill_calls.append((pid, sig))),
+    )
 
     launcher._send_tree_signal(None, None, signal.SIGTERM)
 
