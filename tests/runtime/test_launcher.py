@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -812,8 +813,9 @@ def test_source_frontend_defaults_to_cached_production_build(
     assert builds == [(source, "/bin/npm", "http://localhost:8001", True)]
 
 
+@pytest.mark.parametrize("local_only", [False, True])
 def test_source_frontend_dev_mode_is_explicit_and_skips_production_build(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_only: bool
 ) -> None:
     source = tmp_path / "web"
     (source / "node_modules").mkdir(parents=True)
@@ -835,10 +837,14 @@ def test_source_frontend_dev_mode_is_explicit_and_skips_production_build(
         api_base="http://localhost:8001",
         auth_enabled=False,
         dev=True,
+        local_only=local_only,
     )
 
     assert runtime.kind == "source"
-    assert runtime.command == ["/bin/npm", "run", "dev", "--", "--port", "3782"]
+    expected = ["/bin/npm", "run", "dev", "--", "--port", "3782"]
+    if local_only:
+        expected.extend(["--hostname", "127.0.0.1"])
+    assert runtime.command == expected
 
 
 def test_source_production_build_is_reused_until_an_input_changes(
@@ -890,10 +896,12 @@ def test_source_production_build_is_reused_until_an_input_changes(
 
 
 @pytest.mark.parametrize("resolved_backend_port", [8001, 8123])
+@pytest.mark.parametrize("local_only", [False, True])
 def test_start_uses_ipv4_loopback_for_frontend_proxy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     resolved_backend_port: int,
+    local_only: bool,
 ) -> None:
     from deeptutor.services import config as config_module
     from deeptutor.services import setup as setup_module
@@ -909,6 +917,9 @@ def test_start_uses_ipv4_loopback_for_frontend_proxy(
         system_json_path=settings_dir / "system.json",
     )
     captured_envs: dict[str, dict[str, str]] = {}
+    commands: dict[str, list[str]] = {}
+    frontend_modes: list[bool] = []
+    restart_commands: list[list[str]] = []
     termination_order = []
 
     monkeypatch.setattr(launcher, "_relax_console_encoding", lambda: None)
@@ -926,14 +937,16 @@ def test_start_uses_ipv4_loopback_for_frontend_proxy(
     monkeypatch.setattr(launcher, "resolve_language", lambda: "en")
     monkeypatch.setattr(launcher, "print_banner", lambda **_kwargs: None)
     monkeypatch.setattr(launcher, "_log", lambda _message: None)
+    monkeypatch.setenv(launcher.DEEPTUTOR_HOME_ENV, str(tmp_path))
     monkeypatch.setenv("DEEPTUTOR_NEXT_DIST_DIR", ".next-inherited")
     monkeypatch.setenv(launcher.DETACHED_WORKER_ENV, "1")
     monkeypatch.setenv(launcher.DETACHED_TOKEN_ENV, "secret-token")
-    monkeypatch.setattr(
-        launcher,
-        "_resolve_frontend",
-        lambda *_args, **_kwargs: launcher.FrontendRuntime("source-production", ["node"], tmp_path),
-    )
+
+    def resolve_frontend(*_args, **kwargs):
+        frontend_modes.append(kwargs.get("local_only", False))
+        return launcher.FrontendRuntime("source-production", ["node"], tmp_path)
+
+    monkeypatch.setattr(launcher, "_resolve_frontend", resolve_frontend)
     monkeypatch.setattr(launcher, "_detect_existing_source_frontend", lambda _runtime: None)
     monkeypatch.setattr(
         launcher,
@@ -943,19 +956,21 @@ def test_start_uses_ipv4_loopback_for_frontend_proxy(
     monkeypatch.setattr(launcher, "_install_signal_handlers", lambda _callback, **_kwargs: None)
     monkeypatch.setattr(launcher.atexit, "register", lambda _callback: None)
 
-    def wait_for_http(**kwargs):
-        if kwargs["process"].name == "frontend":
-            raise RuntimeError("captured launch environment")
+    def handoff(_home, *, restart_argv):
+        restart_commands.append(restart_argv)
+        return True
 
-    monkeypatch.setattr(launcher, "_wait_for_http", wait_for_http)
+    monkeypatch.setattr(launcher, "_handoff_pending_update", handoff)
+    monkeypatch.setattr(launcher, "_wait_for_http", lambda **_kwargs: None)
     monkeypatch.setattr(
         launcher,
         "_terminate_all",
         lambda processes, **_kwargs: termination_order.extend(p.name for p in processes),
     )
 
-    def _capture_spawn(_command, *, cwd, env, name):
+    def _capture_spawn(command, *, cwd, env, name):
         assert cwd == tmp_path
+        commands[name] = command
         captured_envs[name] = dict(env)
         if name == "backend":
             return launcher.ManagedProcess("backend", object(), None)
@@ -964,9 +979,17 @@ def test_start_uses_ipv4_loopback_for_frontend_proxy(
 
     monkeypatch.setattr(launcher, "_spawn", _capture_spawn)
 
-    with pytest.raises(RuntimeError, match="captured launch environment"):
-        launcher.start(tmp_path)
+    launcher.start(tmp_path, open_browser=False, local_only=local_only)
 
+    expected_host = "127.0.0.1" if local_only else "0.0.0.0"
+    backend = commands["backend"]
+    assert backend[backend.index("--host") + 1] == expected_host
+    assert captured_envs["frontend"]["HOSTNAME"] == expected_host
+    assert frontend_modes == [local_only] * (1 if resolved_backend_port == 8001 else 2)
+    expected_restart = ["start", "--home", str(tmp_path.resolve())]
+    if local_only:
+        expected_restart.append("--local-only")
+    assert restart_commands == [expected_restart]
     assert captured_envs["frontend"]["DEEPTUTOR_API_BASE_URL"] == (
         f"http://127.0.0.1:{resolved_backend_port}"
     )
@@ -975,6 +998,29 @@ def test_start_uses_ipv4_loopback_for_frontend_proxy(
     assert launcher.DETACHED_WORKER_ENV not in captured_envs["backend"]
     assert launcher.DETACHED_TOKEN_ENV not in captured_envs["backend"]
     assert termination_order == ["backend", "frontend"]
+
+
+def test_local_only_refuses_an_existing_dev_frontend_before_probing_or_stopping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(launcher.DEEPTUTOR_HOME_ENV, str(tmp_path))
+    frontend = launcher.FrontendRuntime("source", [], tmp_path)
+    existing = launcher.ExistingFrontendRuntime(
+        "http://localhost:3999", 3999, 42, tmp_path / "lock"
+    )
+    monkeypatch.setattr(launcher, "_resolve_frontend", lambda *_a, **_kw: frontend)
+    monkeypatch.setattr(launcher, "_detect_existing_source_frontend", lambda _frontend: existing)
+    monkeypatch.setattr(
+        launcher, "_http_ready", lambda *_a, **_kw: pytest.fail("probed existing frontend")
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_stop_unhealthy_source_frontend",
+        lambda _existing: pytest.fail("stopped existing frontend"),
+    )
+
+    with pytest.raises(SystemExit, match="--local-only"):
+        launcher.start(tmp_path, dev=True, local_only=True)
 
 
 def test_foreground_signal_handlers_keep_windows_ctrl_c(monkeypatch) -> None:
@@ -1052,9 +1098,11 @@ def test_open_frontend_in_browser_is_best_effort(monkeypatch) -> None:
     launcher._open_frontend_in_browser("http://localhost:3782")
 
 
+@pytest.mark.parametrize("local_only", [False, True])
 def test_launch_detached_uses_a_hidden_console_and_separate_windows_process_group(
     monkeypatch,
     tmp_path: Path,
+    local_only: bool,
 ) -> None:
     captured: dict[str, object] = {}
 
@@ -1074,7 +1122,7 @@ def test_launch_detached_uses_a_hidden_console_and_separate_windows_process_grou
     monkeypatch.setattr(launcher.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(launcher, "_log", lambda _message: None)
 
-    launcher._launch_detached(tmp_path, dev=True, open_browser=False)
+    launcher.start(tmp_path, dev=True, detach=True, open_browser=False, local_only=local_only)
 
     paths = launcher._detached_launcher_paths(tmp_path)
     state = launcher._read_detached_state(paths)
@@ -1082,13 +1130,46 @@ def test_launch_detached_uses_a_hidden_console_and_separate_windows_process_grou
     assert state["pid"] == 4242
     assert state["status"] == "starting"
     assert state["token"]
-    assert captured["command"][-2:] == ["--dev", "--no-browser"]
+    assert state["local_only"] is local_only
+    command = captured["command"]
+    assert command.count("--local-only") == int(local_only)
+    assert [arg for arg in command if arg != "--local-only"][-2:] == ["--dev", "--no-browser"]
     kwargs = captured["kwargs"]
     assert isinstance(kwargs, dict)
     assert kwargs["creationflags"] == 0x200 | 0x08000000
     assert kwargs["env"][launcher.DETACHED_WORKER_ENV] == "1"
     assert kwargs["env"][launcher.DETACHED_TOKEN_ENV] == state["token"]
     assert captured["log_name"] == str(paths.log)
+
+
+@pytest.mark.parametrize(
+    ("stored_mode", "local_only", "refused"),
+    [
+        ({}, False, False),
+        ({}, True, True),
+        ({"local_only": False}, True, True),
+        ({"local_only": "true"}, True, True),
+        ({"local_only": True}, True, False),
+    ],
+)
+def test_detached_reuse_preserves_requested_listener_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stored_mode: dict,
+    local_only: bool,
+    refused: bool,
+) -> None:
+    paths = launcher._detached_launcher_paths(tmp_path)
+    state = {"pid": 4242, "token": "running", **stored_mode}
+    launcher._write_detached_state(paths, state)
+    monkeypatch.setattr(launcher, "_is_pid_alive", lambda pid: pid == 4242)
+    monkeypatch.setattr(
+        launcher.subprocess, "Popen", lambda *_a, **_kw: pytest.fail("started a second launcher")
+    )
+
+    with pytest.raises(SystemExit, match="--local-only") if refused else nullcontext():
+        launcher._launch_detached(tmp_path, dev=False, open_browser=False, local_only=local_only)
+    assert launcher._read_detached_state(paths) == state
 
 
 def test_stop_requests_only_the_registered_detached_launcher(

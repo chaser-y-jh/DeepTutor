@@ -138,6 +138,9 @@ def start(
         "--open-browser/--no-browser",
         help="Open the frontend automatically after startup.",
     ),
+    local_only: bool = typer.Option(
+        False, "--local-only", help="Bind the backend and frontend to 127.0.0.1."
+    ),
 ) -> None:
     """Launch backend + frontend together. Source installs default to production."""
     from deeptutor.modules.catalog import require_module
@@ -146,7 +149,7 @@ def start(
     require_module("web")
     from deeptutor.runtime.launcher import start as start_web
 
-    start_web(home=home, dev=dev, detach=detach, open_browser=open_browser)
+    start_web(home=home, dev=dev, detach=detach, open_browser=open_browser, local_only=local_only)
 
 
 @app.command()

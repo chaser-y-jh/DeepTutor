@@ -612,7 +612,8 @@ def _validate_restart_argv(value: object, *, home: str | None) -> tuple[str, ...
         raise ValueError("Invalid restart arguments")
     argv = tuple(value)
     valid = home is not None and argv[:3] == ("start", "--home", home)
-    if not valid or argv[3:] not in {(), ("--dev",)}:
+    allowed_flags = {(), ("--dev",), ("--local-only",), ("--dev", "--local-only")}
+    if not valid or argv[3:] not in allowed_flags:
         raise ValueError("Invalid restart arguments")
     return argv
 

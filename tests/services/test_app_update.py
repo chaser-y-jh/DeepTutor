@@ -277,7 +277,8 @@ def test_detect_installation_prefers_source_checkout_when_metadata_is_shadowed(
     assert installation.command == "git pull && pip install -e ."
 
 
-def test_update_job_store_persists_trusted_lifecycle(tmp_path: Path) -> None:
+@pytest.mark.parametrize("flags", [[], ["--dev"], ["--local-only"], ["--dev", "--local-only"]])
+def test_update_job_store_persists_trusted_lifecycle(tmp_path: Path, flags: list[str]) -> None:
     store = UpdateJobStore(tmp_path / "update")
     job = store.create(current_version="1.6.1", target_version="1.7.0")
     home = tmp_path / "home"
@@ -285,20 +286,30 @@ def test_update_job_store_persists_trusted_lifecycle(tmp_path: Path) -> None:
     handoff = store.prepare_handoff(
         job.id,
         home=home,
-        restart_argv=["start", "--home", str(home.resolve())],
+        restart_argv=["start", "--home", str(home.resolve()), *flags],
     )
     running = store.mark_running(job.id)
     restarting = store.mark_restarting(job.id)
     succeeded = store.mark_succeeded(job.id)
 
     assert handoff.status == "handoff"
+    assert running.restart_argv == ("start", "--home", str(home.resolve()), *flags)
     assert running.started_at
     assert restarting.restart_count == 1
     assert succeeded.status == "succeeded"
     assert not store.active_path.exists()
 
 
-def test_update_job_rejects_tampered_restart_arguments(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--port", "9999"],
+        ["--local-only", "--dev"],
+        ["--local-only", "--local-only"],
+        ["--dev", "--local-only", "--port", "9999"],
+    ],
+)
+def test_update_job_rejects_tampered_restart_arguments(tmp_path: Path, flags: list[str]) -> None:
     store = UpdateJobStore(tmp_path / "update")
     job = store.create(current_version="1.6.1", target_version="1.7.0")
     home = tmp_path / "home"
@@ -307,7 +318,7 @@ def test_update_job_rejects_tampered_restart_arguments(tmp_path: Path) -> None:
         store.prepare_handoff(
             job.id,
             home=home,
-            restart_argv=["start", "--home", str(home.resolve()), "--port", "9999"],
+            restart_argv=["start", "--home", str(home.resolve()), *flags],
         )
 
 

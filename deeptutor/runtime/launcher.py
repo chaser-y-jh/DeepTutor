@@ -1081,6 +1081,7 @@ def _resolve_frontend(
     api_base: str,
     auth_enabled: bool,
     dev: bool = False,
+    local_only: bool = False,
 ) -> FrontendRuntime:
     packaged = _packaged_web_dir()
     node = shutil.which("node")
@@ -1118,9 +1119,10 @@ def _resolve_frontend(
                 [node, str(standalone / "server.js")],
                 standalone,
             )
-        return FrontendRuntime(
-            "source", [npm, "run", "dev", "--", "--port", str(frontend_port)], source
-        )
+        command = [npm, "run", "dev", "--", "--port", str(frontend_port)]
+        if local_only:
+            command.extend(["--hostname", "127.0.0.1"])
+        return FrontendRuntime("source", command, source)
 
     raise SystemExit(
         "DeepTutor Web assets are not installed. Install the full app with `pip install -U deeptutor`, "
@@ -1318,13 +1320,16 @@ def _launch_detached(
     *,
     dev: bool,
     open_browser: bool,
+    local_only: bool = False,
 ) -> None:
     """Start a launcher outside the caller's console process group."""
 
     paths = _detached_launcher_paths(runtime_home)
     existing = _read_detached_state(paths)
     existing_pid = _coerce_pid(existing.get("pid")) if existing is not None else None
-    if _is_pid_alive(existing_pid):
+    if existing is not None and _is_pid_alive(existing_pid):
+        if local_only and existing.get("local_only") is not True:
+            raise SystemExit(_t("start.local_only_detached", pid=existing_pid, home=runtime_home))
         _log(_t("start.detached_already_running", pid=existing_pid, log=paths.log))
         return
 
@@ -1342,6 +1347,8 @@ def _launch_detached(
     ]
     if dev:
         command.append("--dev")
+    if local_only:
+        command.append("--local-only")
     if not open_browser:
         command.append("--no-browser")
 
@@ -1381,6 +1388,7 @@ def _launch_detached(
             "home": str(runtime_home.resolve()),
             "log": str(paths.log.resolve()),
             "dev": dev,
+            "local_only": local_only,
             "started_at": time.time(),
         },
     )
@@ -1543,6 +1551,7 @@ def start(
     dev: bool = False,
     detach: bool = False,
     open_browser: bool = True,
+    local_only: bool = False,
 ) -> None:
     _relax_console_encoding()
     runtime_home = get_runtime_home(home)
@@ -1556,7 +1565,7 @@ def start(
     language = resolve_language()
     _ACTIVE_LABELS = labels_for(language)
     if detach:
-        _launch_detached(runtime_home, dev=dev, open_browser=open_browser)
+        _launch_detached(runtime_home, dev=dev, open_browser=open_browser, local_only=local_only)
         return
 
     detached_token = os.getenv(DETACHED_TOKEN_ENV, "").strip()
@@ -1565,6 +1574,8 @@ def start(
     restart_argv = ["start", "--home", str(runtime_home.resolve())]
     if dev:
         restart_argv.append("--dev")
+    if local_only:
+        restart_argv.append("--local-only")
     os.environ[DEEPTUTOR_HOME_ENV] = str(runtime_home)
     _reset_runtime_singletons()
 
@@ -1602,8 +1613,12 @@ def start(
         api_base=api_base,
         auth_enabled=auth_enabled,
         dev=dev,
+        local_only=local_only,
     )
     existing_frontend = _detect_existing_source_frontend(frontend)
+    if existing_frontend is not None and local_only:
+        # A Next dev lock identifies the server but does not record its bind address.
+        raise SystemExit(_t("start.local_only_dev", url=existing_frontend.url))
     if existing_frontend is not None and not _http_ready(
         existing_frontend.url, timeout=FRONTEND_REUSE_PROBE_TIMEOUT
     ):
@@ -1640,6 +1655,7 @@ def start(
             api_base=api_base,
             auth_enabled=auth_enabled,
             dev=dev,
+            local_only=local_only,
         )
 
     frontend_url = (
@@ -1663,7 +1679,8 @@ def start(
     common_env["BACKEND_PORT"] = str(backend_port)
     common_env["FRONTEND_PORT"] = str(frontend_port)
     common_env["PORT"] = str(frontend_port)
-    common_env["HOSTNAME"] = "0.0.0.0"
+    bind_host = "127.0.0.1" if local_only else "0.0.0.0"
+    common_env["HOSTNAME"] = bind_host
     common_env["NEXT_PUBLIC_API_BASE"] = api_base
     common_env["NEXT_PUBLIC_AUTH_ENABLED"] = "true" if auth_enabled else "false"
     # The Next.js middleware (web/proxy.ts) runs in the frontend's Node runtime
@@ -1715,7 +1732,7 @@ def start(
         "--app-dir",
         str(PACKAGE_ROOT),
         "--host",
-        "0.0.0.0",
+        bind_host,
         "--port",
         str(backend_port),
         "--log-level",

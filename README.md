@@ -1,3 +1,5 @@
+> **Personal fork · Local-only Web mode.** This fork of [HKUDS/DeepTutor](https://github.com/HKUDS/DeepTutor) adds `deeptutor start --local-only` for personal study on a shared network. Both the API and Web UI listen on IPv4 loopback. On Windows, the launcher also releases its own server processes if the shutdown command times out. [Windows quickstart and verification / 中文说明](docs-for-dev/LOCAL_ONLY.md)
+
 <div align="center">
 
 <p align="center"><img src="assets/figs/logo/color-full.png" alt="DeepTutor" width="480"></p>

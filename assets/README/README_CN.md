@@ -1,3 +1,5 @@
+> **个人版本 · 本机学习模式。** 本仓库基于 [HKUDS/DeepTutor](https://github.com/HKUDS/DeepTutor)。新增的 `deeptutor start --local-only` 会让网页和后端都只监听本机，适合在校园网或共享 Wi-Fi 下学习。还修复了 Windows 停止服务后网页进程可能继续占用端口的问题。[安装、启动与验证](../../docs-for-dev/LOCAL_ONLY.md)
+
 <div align="center">
 
 <p align="center"><img src="../../assets/figs/logo/color-full.png" alt="DeepTutor" width="480"></p>

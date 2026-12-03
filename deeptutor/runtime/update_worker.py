@@ -53,7 +53,7 @@ def build_restart_command(job: UpdateJob) -> tuple[list[str], Path]:
         raise ValueError("Update job is missing restart information")
     home = Path(job.restart_home).resolve()
     # UpdateJob.from_dict already restricts restart_argv to
-    # `start --home <same-home> [--dev]`; preserve that exact trusted vector.
+    # `start --home <same-home> [--dev] [--local-only]`; preserve that exact trusted vector.
     return [sys.executable, "-m", "deeptutor_cli.main", *job.restart_argv], home
 
 

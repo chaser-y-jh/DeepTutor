@@ -260,20 +260,21 @@ def test_start_command_delegates_to_runtime_launcher(monkeypatch) -> None:
         dev=False,
         detach=False,
         open_browser=True,
+        local_only=False,
     ):
-        calls.append((home, dev, detach, open_browser))
+        calls.append((home, dev, detach, open_browser, local_only))
 
     monkeypatch.setattr("deeptutor.runtime.launcher.start", _fake_start)
 
     result = runner.invoke(app, ["start"])
 
     assert result.exit_code == 0, result.output
-    assert calls == [(None, False, False, True)]
+    assert calls == [(None, False, False, True, False)]
 
-    result = runner.invoke(app, ["start", "--dev", "--detach", "--no-browser"])
+    result = runner.invoke(app, ["start", "--dev", "--detach", "--no-browser", "--local-only"])
 
     assert result.exit_code == 0, result.output
-    assert calls[-1] == (None, True, True, False)
+    assert calls[-1] == (None, True, True, False, True)
 
 
 def test_stop_command_delegates_to_detached_launcher(monkeypatch) -> None:
